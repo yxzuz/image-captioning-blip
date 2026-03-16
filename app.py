@@ -1,540 +1,470 @@
-from flask import Flask, request, render_template, jsonify, url_for
+from flask import Flask, request, render_template, jsonify, send_from_directory
 import os
+import json
+import uuid
+import shutil
+from datetime import datetime
 from werkzeug.utils import secure_filename
-from PIL import Image
-import torch
-from transformers import BlipProcessor, BlipForConditionalGeneration
-import base64
-from io import BytesIO
 import logging
+import requests
+import time
+
+try:
+    import torch
+    from PIL import Image
+    from transformers import BlipProcessor, BlipForConditionalGeneration
+except Exception:
+    torch = None
+    Image = None
+    BlipProcessor = None
+    BlipForConditionalGeneration = None
+
+
+def load_env_file(env_path='.env'):
+    """Load simple KEY=VALUE pairs from .env into environment."""
+    if not os.path.exists(env_path):
+        return
+
+    try:
+        with open(env_path, 'r', encoding='utf-8') as env_file:
+            for raw_line in env_file:
+                line = raw_line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and value and key not in os.environ:
+                    os.environ[key] = value
+    except OSError as e:
+        logger.warning('Could not read .env file: %s', str(e))
+
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+load_env_file()
+
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'your-secret-key-here'
 app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+app.config['CAPTION_BACKEND'] = os.getenv(
+    'CAPTION_BACKEND', 'local').strip().lower()
+
+DEFAULT_HF_MODEL_ID = 'Salesforce/blip-image-captioning-base'
+configured_model_id = os.getenv('HF_MODEL_ID', '').strip()
+if configured_model_id.startswith('hf_'):
+    logger.warning(
+        'HF_MODEL_ID looks like a token; using default model id instead.')
+    configured_model_id = DEFAULT_HF_MODEL_ID
+
+app.config['HF_MODEL_ID'] = configured_model_id or DEFAULT_HF_MODEL_ID
+app.config['HF_ROUTER_API_URL'] = f"https://router.huggingface.co/hf-inference/models/{app.config['HF_MODEL_ID']}"
+
+LOCAL_MODEL_ID = 'Salesforce/blip-image-captioning-base'
+local_processor = None
+local_model = None
+local_device = 'cpu'
 
 # Allowed file extensions
 ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'}
 
+ALBUMS_ROOT = os.path.join(app.config['UPLOAD_FOLDER'], 'albums')
+ALBUMS_META_FILE = os.path.join(app.config['UPLOAD_FOLDER'], 'albums.json')
+
 # Create upload directory if it doesn't exist
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+os.makedirs(ALBUMS_ROOT, exist_ok=True)
 
-# Global variables for model and processor
-processor = None
-model = None
+# Initialize metadata store
+if not os.path.exists(ALBUMS_META_FILE):
+    with open(ALBUMS_META_FILE, 'w', encoding='utf-8') as f:
+        json.dump({'albums': {}}, f, indent=2)
+
 
 def allowed_file(filename):
     """Check if file extension is allowed"""
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
-def load_model():
-    """Load the BLIP model and processor"""
-    global processor, model
+
+def load_albums_meta():
+    """Load album metadata from disk."""
+    with open(ALBUMS_META_FILE, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_albums_meta(meta):
+    """Persist album metadata to disk."""
+    with open(ALBUMS_META_FILE, 'w', encoding='utf-8') as f:
+        json.dump(meta, f, indent=2)
+
+
+def delete_album_files(album_name):
+    """Delete an album directory and all contained images."""
+    album_folder = os.path.join(ALBUMS_ROOT, album_name)
+    if os.path.isdir(album_folder):
+        shutil.rmtree(album_folder)
+
+
+def reset_albums_storage():
+    """Clear all album directories and reset metadata."""
+    if os.path.isdir(ALBUMS_ROOT):
+        shutil.rmtree(ALBUMS_ROOT)
+    os.makedirs(ALBUMS_ROOT, exist_ok=True)
+    save_albums_meta({'albums': {}})
+
+
+def normalize_album_name(raw_name):
+    """Normalize user-provided album names into safe folder names."""
+    value = (raw_name or 'default').strip()
+    if not value:
+        value = 'default'
+    safe = secure_filename(value).replace('-', '_')
+    return safe or 'default'
+
+
+def get_hf_headers():
+    """Build Hugging Face API headers, using token when configured."""
+    token = get_hf_token()
+    headers = {
+        'Content-Type': 'application/octet-stream',
+        'Accept': 'application/json',
+    }
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    return headers
+
+
+def get_hf_token():
+    """Read Hugging Face token from environment."""
+    token = os.getenv('HF_TOKEN', '').strip()
+    if token:
+        return token
+
+    # Backward compatibility for accidental .env key usage: HF_MODEL_ID=<hf_token>
+    model_id_as_token = os.getenv('HF_MODEL_ID', '').strip()
+    if model_id_as_token.startswith('hf_'):
+        return model_id_as_token
+
+    return ''
+
+
+def get_hf_api_candidates():
+    """Return supported API URL(s) in priority order."""
+    return [f"{app.config['HF_ROUTER_API_URL']}?wait_for_model=true"]
+
+
+def should_use_hf_backend():
+    """HF backend is opt-in; local is default."""
+    return app.config.get('CAPTION_BACKEND') == 'hf'
+
+
+def load_local_caption_model():
+    """Lazily load BLIP model locally for no-token mode."""
+    global local_processor, local_model, local_device
+
+    if local_processor is not None and local_model is not None:
+        return True, ''
+
+    if BlipProcessor is None or BlipForConditionalGeneration is None or Image is None:
+        return False, 'Local captioning dependencies are missing (torch, transformers, pillow).'
+
     try:
-        logger.info("Loading BLIP model...")
-        
-        # Load processor
-        processor = BlipProcessor.from_pretrained("Salesforce/blip-image-captioning-large")
-        if processor is None:
-            raise Exception("Failed to load processor")
-        logger.info("Processor loaded successfully")
-        
-        # Load model
-        model = BlipForConditionalGeneration.from_pretrained("Salesforce/blip-image-captioning-large")
-        if model is None:
-            raise Exception("Failed to load model")
-        logger.info("Model loaded successfully")
-        
-        # Move model to GPU if available
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model = model.to(device)
-        logger.info(f"Model moved to device: {device}")
-        
-        # Verify model is properly loaded
-        logger.info(f"Model type: {type(model)}")
-        logger.info(f"Processor type: {type(processor)}")
-        
+        local_processor = BlipProcessor.from_pretrained(LOCAL_MODEL_ID)
+        local_model = BlipForConditionalGeneration.from_pretrained(
+            LOCAL_MODEL_ID)
+        local_device = 'cuda' if torch and torch.cuda.is_available() else 'cpu'
+        local_model = local_model.to(local_device)
+        return True, ''
     except Exception as e:
-        logger.error(f"Error loading model: {str(e)}")
-        # Set globals to None on failure
-        processor = None
-        model = None
-        raise
+        logger.error('Local BLIP model loading failed: %s', str(e))
+        return False, f'Could not load local BLIP model: {str(e)}'
+
+
+def generate_caption_local(image_path):
+    """Generate caption using local BLIP model (no token required)."""
+    ready, reason = load_local_caption_model()
+    if not ready:
+        return f'Caption unavailable: {reason}'
+
+    try:
+        image = Image.open(image_path).convert('RGB')
+        inputs = local_processor(images=image, return_tensors='pt')
+        inputs = {k: v.to(local_device) for k, v in inputs.items()}
+        with torch.no_grad():
+            output = local_model.generate(**inputs, max_length=60)
+        caption = local_processor.decode(
+            output[0], skip_special_tokens=True).strip()
+        return caption or 'Caption unavailable: API returned an empty caption.'
+    except Exception as e:
+        logger.error('Local caption generation failed: %s', str(e))
+        return f'Caption unavailable: local captioning failed ({str(e)})'
+
+
+def parse_hf_response(response):
+    """Parse Hugging Face response body safely for both JSON and text bodies."""
+    content_type = (response.headers.get('Content-Type') or '').lower()
+
+    if 'application/json' in content_type:
+        try:
+            return response.json(), None
+        except ValueError:
+            return None, 'Invalid JSON body in API response.'
+
+    body = (response.text or '').strip()
+    if not body:
+        return None, f'Empty API response (HTTP {response.status_code}).'
+
+    # Some providers send JSON with an incorrect content-type.
+    if body.startswith('{') or body.startswith('['):
+        try:
+            return json.loads(body), None
+        except ValueError:
+            return None, 'Malformed JSON body in API response.'
+
+    snippet = body[:180].replace('\n', ' ')
+    return None, f'Non-JSON API response (HTTP {response.status_code}): {snippet}'
+
 
 def generate_caption(image_path):
-    """Generate caption for an image"""
-    global model, processor
-    
-    try:
-        # Check if model and processor are loaded
-        if model is None or processor is None:
-            logger.error("Model or processor is None")
-            load_model()  # Try to reload
-            if model is None or processor is None:
-                return "Error: Model not loaded properly"
-        
-        # Check if image file exists
-        if not os.path.exists(image_path):
-            return "Error: Image file not found"
-        
-        # Load and process image
-        try:
-            image = Image.open(image_path).convert('RGB')
-            logger.info(f"Image loaded successfully: {image.size}")
-        except Exception as e:
-            logger.error(f"Error loading image: {str(e)}")
-            return f"Error loading image: {str(e)}"
-        
-        # Process image with error handling
-        try:
-            inputs = processor(image, return_tensors="pt")
-            logger.info("Image processed by processor")
-        except Exception as e:
-            logger.error(f"Error processing image: {str(e)}")
-            return f"Error processing image: {str(e)}"
-        
-        # Move inputs to same device as model
-        try:
-            device = next(model.parameters()).device
-            inputs = {k: v.to(device) for k, v in inputs.items()}
-            logger.info(f"Inputs moved to device: {device}")
-        except Exception as e:
-            logger.error(f"Error moving inputs to device: {str(e)}")
-            return f"Error moving inputs to device: {str(e)}"
-        
-        # Generate caption
-        try:
-            with torch.no_grad():
-                out = model.generate(**inputs, max_length=50, num_beams=5)
-            logger.info("Caption generated successfully")
-        except Exception as e:
-            logger.error(f"Error generating caption: {str(e)}")
-            return f"Error during generation: {str(e)}"
-        
-        # Decode caption
-        try:
-            caption = processor.decode(out[0], skip_special_tokens=True)
-            logger.info(f"Caption decoded: {caption}")
-            return caption if caption else "No caption generated"
-        except Exception as e:
-            logger.error(f"Error decoding caption: {str(e)}")
-            return f"Error decoding caption: {str(e)}"
-        
-    except Exception as e:
-        logger.error(f"Unexpected error in generate_caption: {str(e)}")
-        return f"Unexpected error: {str(e)}"
+    """Generate image caption using Hugging Face Inference API."""
+    if not should_use_hf_backend():
+        return generate_caption_local(image_path)
 
-def image_to_base64(image_path):
-    """Convert image to base64 for display in HTML"""
+    token = get_hf_token()
+    if not token:
+        return 'Caption unavailable: CAPTION_BACKEND=hf requires HF_TOKEN. Use local mode or set HF_TOKEN.'
+
     try:
-        with open(image_path, "rb") as img_file:
-            img_data = img_file.read()
-            img_base64 = base64.b64encode(img_data).decode('utf-8')
-            
-            # Get image format
-            with Image.open(image_path) as img:
-                img_format = img.format.lower()
-                
-            return f"data:image/{img_format};base64,{img_base64}"
-    except Exception as e:
-        logger.error(f"Error converting image to base64: {str(e)}")
-        return None
+        with open(image_path, 'rb') as img_file:
+            payload = img_file.read()
+    except OSError as e:
+        logger.error('Cannot read image for captioning: %s', str(e))
+        return 'Caption unavailable: could not read image file.'
+
+    last_error = 'unknown error'
+
+    for url in get_hf_api_candidates():
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    url,
+                    headers=get_hf_headers(),
+                    data=payload,
+                    timeout=120,
+                )
+            except requests.RequestException as e:
+                last_error = f'Failed to reach Hugging Face API: {str(e)}'
+                logger.error('%s', last_error)
+                break
+
+            parsed, parse_error = parse_hf_response(response)
+
+            if response.status_code == 401:
+                return 'Caption unavailable: invalid HF_TOKEN (401 Unauthorized). Update HF_TOKEN and restart the Flask app.'
+
+            if parse_error:
+                last_error = parse_error
+                logger.warning(
+                    'Could not parse Hugging Face response: %s', parse_error)
+                break
+
+            if isinstance(parsed, dict) and parsed.get('error'):
+                api_error = str(parsed.get('error'))
+                last_error = api_error
+                logger.warning('Hugging Face returned error: %s', api_error)
+
+                # Retry once if model is still loading.
+                if response.status_code == 503 and 'loading' in api_error.lower() and attempt == 0:
+                    time.sleep(2)
+                    continue
+                break
+
+            if isinstance(parsed, list) and parsed:
+                generated = str(parsed[0].get('generated_text', '')).strip()
+                if generated:
+                    return generated
+                last_error = 'API returned an empty caption.'
+                break
+
+            last_error = f'Unexpected API payload (HTTP {response.status_code}).'
+            break
+
+    return f'Caption unavailable: {last_error}'
+
+
+def save_uploaded_image(file_storage, album_name):
+    """Save an uploaded image in an album folder and return image metadata."""
+    ext = file_storage.filename.rsplit('.', 1)[1].lower()
+    safe_name = secure_filename(file_storage.filename.rsplit('.', 1)[0])
+    unique_name = f"{safe_name}_{uuid.uuid4().hex[:8]}.{ext}"
+
+    album_folder = os.path.join(ALBUMS_ROOT, album_name)
+    os.makedirs(album_folder, exist_ok=True)
+
+    file_path = os.path.join(album_folder, unique_name)
+    file_storage.save(file_path)
+
+    caption = generate_caption(file_path)
+    relative_path = f'albums/{album_name}/{unique_name}'
+
+    return {
+        'id': uuid.uuid4().hex,
+        'filename': unique_name,
+        'caption': caption,
+        'url': f'/uploads/{relative_path}',
+        'relative_path': relative_path,
+        'uploaded_at': datetime.utcnow().isoformat() + 'Z',
+    }
+
 
 @app.route('/')
 def index():
     """Main page"""
     return render_template('index.html')
 
+
+@app.route('/uploads/<path:filename>')
+def uploaded_file(filename):
+    """Serve uploaded image files for gallery display."""
+    return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
+
+
+@app.route('/api/albums', methods=['GET'])
+def list_albums():
+    """Return a summary list of albums and image counts."""
+    meta = load_albums_meta()
+    albums = []
+    for name, details in meta.get('albums', {}).items():
+        albums.append({
+            'name': name,
+            'created_at': details.get('created_at'),
+            'image_count': len(details.get('images', [])),
+        })
+
+    albums.sort(key=lambda item: item['name'])
+    return jsonify({'albums': albums, 'success': True})
+
+
+@app.route('/api/albums/<album_name>', methods=['GET'])
+def get_album(album_name):
+    """Return all images for a specific album."""
+    safe_album = normalize_album_name(album_name)
+    meta = load_albums_meta()
+    album = meta.get('albums', {}).get(safe_album)
+
+    if not album:
+        return jsonify({'error': 'Album not found'}), 404
+
+    images = sorted(
+        album.get('images', []),
+        key=lambda item: item.get('uploaded_at', ''),
+        reverse=True,
+    )
+    return jsonify({'album': safe_album, 'images': images, 'success': True})
+
+
+@app.route('/api/albums/<album_name>', methods=['DELETE'])
+def delete_album(album_name):
+    """Delete a single album and all stored images in it."""
+    safe_album = normalize_album_name(album_name)
+    meta = load_albums_meta()
+    albums = meta.get('albums', {})
+
+    if safe_album not in albums:
+        return jsonify({'error': 'Album not found'}), 404
+
+    delete_album_files(safe_album)
+    del albums[safe_album]
+    save_albums_meta(meta)
+
+    return jsonify({'album': safe_album, 'success': True})
+
+
+@app.route('/api/albums', methods=['DELETE'])
+def delete_all_albums():
+    """Delete all albums and all stored images."""
+    reset_albums_storage()
+    return jsonify({'success': True})
+
+
 @app.route('/upload', methods=['POST'])
 def upload_file():
-    """Handle file upload and generate caption"""
-    if 'file' not in request.files:
+    """Handle multi-file upload into an album and generate captions."""
+    album_name = normalize_album_name(request.form.get('album', 'default'))
+    files = request.files.getlist('files')
+
+    # Backwards compatibility for single-file uploads from older frontend.
+    if not files and 'file' in request.files:
+        files = [request.files['file']]
+
+    if not files:
         return jsonify({'error': 'No file selected'}), 400
-    
-    file = request.files['file']
-    if file.filename == '':
-        return jsonify({'error': 'No file selected'}), 400
-    
-    if file and allowed_file(file.filename):
-        try:
-            # Save uploaded file
-            filename = secure_filename(file.filename)
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            file.save(filepath)
-            
-            # Generate caption
-            caption = generate_caption(filepath)
-            
-            # Convert image to base64 for display
-            image_base64 = image_to_base64(filepath)
-            
-            # Clean up uploaded file
-            os.remove(filepath)
-            
-            return jsonify({
-                'caption': caption,
-                'image': image_base64,
-                'success': True
+
+    uploaded_items = []
+    skipped_items = []
+    meta = load_albums_meta()
+    albums = meta.setdefault('albums', {})
+
+    if album_name not in albums:
+        albums[album_name] = {
+            'created_at': datetime.utcnow().isoformat() + 'Z',
+            'images': [],
+        }
+
+    for file in files:
+        if not file or not file.filename:
+            skipped_items.append({'filename': '', 'reason': 'Empty file name'})
+            continue
+
+        if not allowed_file(file.filename):
+            skipped_items.append({
+                'filename': file.filename,
+                'reason': 'Invalid file type',
             })
-            
+            continue
+
+        try:
+            image_meta = save_uploaded_image(file, album_name)
+            albums[album_name]['images'].append(image_meta)
+            uploaded_items.append(image_meta)
         except Exception as e:
-            logger.error(f"Error processing upload: {str(e)}")
-            return jsonify({'error': f'Error processing image: {str(e)}'}), 500
-    
-    return jsonify({'error': 'Invalid file type. Please upload an image file.'}), 400
+            logger.error('Error processing file %s: %s', file.filename, str(e))
+            skipped_items.append({'filename': file.filename, 'reason': str(e)})
+
+    save_albums_meta(meta)
+
+    if not uploaded_items:
+        return jsonify({
+            'error': 'No valid images were uploaded.',
+            'skipped': skipped_items,
+            'success': False,
+        }), 400
+
+    return jsonify({
+        'album': album_name,
+        'uploaded': uploaded_items,
+        'skipped': skipped_items,
+        'success': True,
+    })
+
 
 @app.route('/health')
 def health_check():
     """Health check endpoint"""
     return jsonify({
         'status': 'healthy',
-        'model_loaded': model is not None,
-        'processor_loaded': processor is not None,
-        'torch_version': torch.__version__,
-        'cuda_available': torch.cuda.is_available()
+        'caption_backend': app.config.get('CAPTION_BACKEND', 'local'),
+        'hf_model': app.config['HF_MODEL_ID'],
+        'hf_router_url': app.config['HF_ROUTER_API_URL'],
+        'hf_api_configured': bool(get_hf_token()),
+        'local_captioning_available': BlipProcessor is not None and BlipForConditionalGeneration is not None and Image is not None,
     })
 
-# HTML Template (embedded for simplicity)
-html_template = '''
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Image Caption Generator</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-        
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-            padding: 20px;
-        }
-        
-        .container {
-            max-width: 800px;
-            margin: 0 auto;
-            background: white;
-            border-radius: 15px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            overflow: hidden;
-        }
-        
-        .header {
-            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-            color: white;
-            padding: 30px;
-            text-align: center;
-        }
-        
-        .header h1 {
-            font-size: 2.5em;
-            margin-bottom: 10px;
-            font-weight: 300;
-        }
-        
-        .header p {
-            font-size: 1.1em;
-            opacity: 0.9;
-        }
-        
-        .content {
-            padding: 40px;
-        }
-        
-        .upload-area {
-            border: 3px dashed #ddd;
-            border-radius: 10px;
-            padding: 40px;
-            text-align: center;
-            margin-bottom: 30px;
-            transition: all 0.3s ease;
-            cursor: pointer;
-        }
-        
-        .upload-area:hover {
-            border-color: #4facfe;
-            background: #f8fbff;
-        }
-        
-        .upload-area.dragover {
-            border-color: #4facfe;
-            background: #f0f8ff;
-            transform: scale(1.02);
-        }
-        
-        .upload-icon {
-            font-size: 3em;
-            color: #ddd;
-            margin-bottom: 15px;
-        }
-        
-        .upload-text {
-            font-size: 1.2em;
-            color: #666;
-            margin-bottom: 15px;
-        }
-        
-        .file-input {
-            display: none;
-        }
-        
-        .btn {
-            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-            color: white;
-            border: none;
-            padding: 12px 30px;
-            border-radius: 25px;
-            font-size: 1em;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
-        
-        .btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 20px rgba(79, 172, 254, 0.3);
-        }
-        
-        .btn:disabled {
-            background: #ccc;
-            cursor: not-allowed;
-            transform: none;
-            box-shadow: none;
-        }
-        
-        .loading {
-            display: none;
-            text-align: center;
-            padding: 20px;
-        }
-        
-        .spinner {
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid #4facfe;
-            border-radius: 50%;
-            width: 30px;
-            height: 30px;
-            animation: spin 1s linear infinite;
-            margin: 0 auto 15px;
-        }
-        
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-        
-        .result {
-            display: none;
-            background: #f8f9fa;
-            border-radius: 10px;
-            padding: 30px;
-            margin-top: 30px;
-        }
-        
-        .result-image {
-            max-width: 100%;
-            height: auto;
-            border-radius: 10px;
-            margin-bottom: 20px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
-        }
-        
-        .caption {
-            background: white;
-            padding: 20px;
-            border-radius: 8px;
-            border-left: 4px solid #4facfe;
-            font-size: 1.1em;
-            line-height: 1.6;
-            color: #333;
-        }
-        
-        .error {
-            background: #ffe6e6;
-            color: #d8000c;
-            padding: 15px;
-            border-radius: 8px;
-            margin-top: 20px;
-            border-left: 4px solid #d8000c;
-        }
-        
-        .file-info {
-            background: #e8f4f8;
-            padding: 15px;
-            border-radius: 8px;
-            margin-top: 15px;
-            font-size: 0.9em;
-            color: #666;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Image Caption Generator</h1>
-            <p>Upload an image and let AI describe what it sees</p>
-        </div>
-        
-        <div class="content">
-            <form id="uploadForm" enctype="multipart/form-data">
-                <div class="upload-area" id="uploadArea">
-                    <div class="upload-icon">+</div>
-                    <div class="upload-text">Click to select an image or drag and drop</div>
-                    <input type="file" id="fileInput" class="file-input" accept="image/*">
-                    <button type="button" class="btn" onclick="document.getElementById('fileInput').click()">
-                        Choose Image
-                    </button>
-                </div>
-                
-                <div id="fileInfo" class="file-info" style="display: none;"></div>
-                
-                <div class="loading" id="loading">
-                    <div class="spinner"></div>
-                    <p>Generating caption... This may take a few moments.</p>
-                </div>
-                
-                <div class="result" id="result">
-                    <img id="resultImage" class="result-image" alt="Uploaded image">
-                    <div class="caption" id="caption"></div>
-                </div>
-                
-                <div id="error" class="error" style="display: none;"></div>
-            </form>
-        </div>
-    </div>
-
-    <script>
-        const uploadArea = document.getElementById('uploadArea');
-        const fileInput = document.getElementById('fileInput');
-        const fileInfo = document.getElementById('fileInfo');
-        const loading = document.getElementById('loading');
-        const result = document.getElementById('result');
-        const error = document.getElementById('error');
-        
-        // Drag and drop functionality
-        uploadArea.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            uploadArea.classList.add('dragover');
-        });
-        
-        uploadArea.addEventListener('dragleave', () => {
-            uploadArea.classList.remove('dragover');
-        });
-        
-        uploadArea.addEventListener('drop', (e) => {
-            e.preventDefault();
-            uploadArea.classList.remove('dragover');
-            const files = e.dataTransfer.files;
-            if (files.length > 0) {
-                handleFileSelect(files[0]);
-            }
-        });
-        
-        fileInput.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) {
-                handleFileSelect(e.target.files[0]);
-            }
-        });
-        
-        function handleFileSelect(file) {
-            // Validate file type
-            if (!file.type.startsWith('image/')) {
-                showError('Please select an image file.');
-                return;
-            }
-            
-            // Validate file size (16MB max)
-            if (file.size > 16 * 1024 * 1024) {
-                showError('File size must be less than 16MB.');
-                return;
-            }
-            
-            // Show file info
-            fileInfo.innerHTML = `
-                <strong>Selected:</strong> ${file.name} 
-                <span style="color: #999;">(${(file.size / 1024 / 1024).toFixed(2)} MB)</span>
-            `;
-            fileInfo.style.display = 'block';
-            
-            // Upload file
-            uploadFile(file);
-        }
-        
-        function uploadFile(file) {
-            const formData = new FormData();
-            formData.append('file', file);
-            
-            // Show loading
-            loading.style.display = 'block';
-            result.style.display = 'none';
-            error.style.display = 'none';
-            
-            fetch('/upload', {
-                method: 'POST',
-                body: formData
-            })
-            .then(response => response.json())
-            .then(data => {
-                loading.style.display = 'none';
-                
-                if (data.success) {
-                    document.getElementById('resultImage').src = data.image;
-                    document.getElementById('caption').textContent = data.caption;
-                    result.style.display = 'block';
-                } else {
-                    showError(data.error || 'An error occurred while processing the image.');
-                }
-            })
-            .catch(err => {
-                loading.style.display = 'none';
-                showError('Network error. Please try again.');
-                console.error('Error:', err);
-            });
-        }
-        
-        function showError(message) {
-            error.textContent = message;
-            error.style.display = 'block';
-            result.style.display = 'none';
-        }
-    </script>
-</body>
-</html>
-'''
-
-# Create templates directory and save template
-templates_dir = 'templates'
-os.makedirs(templates_dir, exist_ok=True)
-
-# Write template with explicit UTF-8 encoding to handle any Unicode characters
-try:
-    with open(os.path.join(templates_dir, 'index.html'), 'w', encoding='utf-8') as f:
-        f.write(html_template)
-except UnicodeEncodeError:
-    # Fallback: write without problematic characters
-    clean_template = html_template.encode('ascii', 'ignore').decode('ascii')
-    with open(os.path.join(templates_dir, 'index.html'), 'w', encoding='utf-8') as f:
-        f.write(clean_template)
 
 if __name__ == '__main__':
-    # Load model on startup
-    try:
-        load_model()
-        print("🚀 Starting Flask application...")
-        print("📝 Model loaded successfully!")
-        print("🌐 Open http://localhost:8000 in your browser")
-        app.run(debug=True, host='0.0.0.0', port=8000)
-    except Exception as e:
-        print(f"❌ Failed to start application: {str(e)}")
-        print("Make sure you have the required dependencies installed:")
-        print("pip install flask torch transformers pillow")
+    port = int(os.getenv('PORT', '8000'))
+    app.run(debug=True, host='0.0.0.0', port=port)

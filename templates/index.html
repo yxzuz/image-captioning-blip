@@ -1,310 +1,579 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Image Caption Generator</title>
+    <title>Personal Gallery Caption Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --bg: #f3efe6;
+            --paper: #fffdf7;
+            --ink: #201a17;
+            --muted: #6b5f56;
+            --accent: #c2410c;
+            --accent-soft: #fde7d8;
+            --line: #dfd4c8;
+            --ok: #185f3b;
+            --danger: #8e1a1a;
+            --shadow: 0 12px 30px rgba(41, 28, 20, 0.12);
+        }
+
         * {
+            box-sizing: border-box;
             margin: 0;
             padding: 0;
-            box-sizing: border-box;
         }
-        
+
         body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            font-family: 'IBM Plex Sans', sans-serif;
+            color: var(--ink);
             min-height: 100vh;
-            padding: 20px;
+            background:
+                radial-gradient(circle at 10% 10%, rgba(194, 65, 12, 0.12) 0%, transparent 28%),
+                radial-gradient(circle at 90% 30%, rgba(11, 85, 81, 0.18) 0%, transparent 32%),
+                linear-gradient(160deg, #f5f0e8 0%, #f1ecdf 55%, #efe3d1 100%);
+            padding: 1.2rem;
         }
-        
-        .container {
-            max-width: 800px;
+
+        .page {
+            max-width: 1180px;
             margin: 0 auto;
-            background: white;
-            border-radius: 15px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            overflow: hidden;
+            display: grid;
+            gap: 1rem;
         }
-        
-        .header {
-            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-            color: white;
-            padding: 30px;
-            text-align: center;
+
+        .hero {
+            background: var(--paper);
+            border: 1px solid var(--line);
+            border-radius: 20px;
+            box-shadow: var(--shadow);
+            padding: 1.1rem 1.3rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.8rem;
+            justify-content: space-between;
+            align-items: center;
+            animation: slideIn 420ms ease;
         }
-        
-        .header h1 {
-            font-size: 2.5em;
-            margin-bottom: 10px;
-            font-weight: 300;
+
+        .hero h1 {
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: clamp(1.4rem, 3.4vw, 2.2rem);
+            letter-spacing: 0.02em;
         }
-        
-        .header p {
-            font-size: 1.1em;
-            opacity: 0.9;
+
+        .hero p {
+            color: var(--muted);
+            max-width: 64ch;
+            font-size: 0.96rem;
         }
-        
+
         .content {
-            padding: 40px;
+            display: grid;
+            gap: 1rem;
+            grid-template-columns: 320px minmax(0, 1fr);
         }
-        
-        .upload-area {
-            border: 3px dashed #ddd;
+
+        .panel {
+            background: var(--paper);
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            box-shadow: var(--shadow);
+            padding: 1rem;
+        }
+
+        .panel h2 {
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 1.05rem;
+            margin-bottom: 0.8rem;
+        }
+
+        .upload-form {
+            display: grid;
+            gap: 0.8rem;
+        }
+
+        .field {
+            display: grid;
+            gap: 0.35rem;
+        }
+
+        label {
+            color: var(--muted);
+            font-size: 0.88rem;
+        }
+
+        input[type="text"],
+        input[type="file"] {
+            width: 100%;
             border-radius: 10px;
-            padding: 40px;
-            text-align: center;
-            margin-bottom: 30px;
-            transition: all 0.3s ease;
+            border: 1px solid var(--line);
+            padding: 0.65rem 0.72rem;
+            font-size: 0.95rem;
+            background: #fff;
+            color: var(--ink);
+        }
+
+        input[type="file"] {
+            padding: 0.45rem;
+        }
+
+        button {
+            border: 0;
+            border-radius: 999px;
+            padding: 0.65rem 1rem;
             cursor: pointer;
+            font-weight: 600;
+            font-size: 0.92rem;
+            transition: transform 170ms ease, opacity 170ms ease;
         }
-        
-        .upload-area:hover {
-            border-color: #4facfe;
-            background: #f8fbff;
+
+        button:hover {
+            transform: translateY(-1px);
         }
-        
-        .upload-area.dragover {
-            border-color: #4facfe;
-            background: #f0f8ff;
-            transform: scale(1.02);
+
+        .btn-primary {
+            background: var(--accent);
+            color: #fff;
         }
-        
-        .upload-icon {
-            font-size: 3em;
-            color: #ddd;
-            margin-bottom: 15px;
+
+        .btn-secondary {
+            background: var(--accent-soft);
+            color: var(--accent);
         }
-        
-        .upload-text {
-            font-size: 1.2em;
-            color: #666;
-            margin-bottom: 15px;
+
+        .status {
+            min-height: 1.3rem;
+            font-size: 0.9rem;
         }
-        
-        .file-input {
-            display: none;
+
+        .status.ok {
+            color: var(--ok);
         }
-        
-        .btn {
-            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
-            color: white;
-            border: none;
-            padding: 12px 30px;
-            border-radius: 25px;
-            font-size: 1em;
-            cursor: pointer;
-            transition: all 0.3s ease;
+
+        .status.error {
+            color: var(--danger);
         }
-        
-        .btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 20px rgba(79, 172, 254, 0.3);
+
+        .albums {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.45rem;
+            margin-bottom: 0.8rem;
         }
-        
-        .btn:disabled {
-            background: #ccc;
-            cursor: not-allowed;
-            transform: none;
-            box-shadow: none;
+
+        .album-chip {
+            background: #fff;
+            border: 1px solid var(--line);
+            color: var(--ink);
+            border-radius: 999px;
+            padding: 0.4rem 0.8rem;
+            font-size: 0.84rem;
         }
-        
-        .loading {
-            display: none;
-            text-align: center;
-            padding: 20px;
+
+        .album-chip.active {
+            border-color: var(--accent);
+            background: var(--accent-soft);
+            color: var(--accent);
         }
-        
-        .spinner {
-            border: 3px solid #f3f3f3;
-            border-top: 3px solid #4facfe;
-            border-radius: 50%;
-            width: 30px;
-            height: 30px;
-            animation: spin 1s linear infinite;
-            margin: 0 auto 15px;
+
+        .gallery-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-bottom: 0.8rem;
+            gap: 0.8rem;
         }
-        
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
+
+        .gallery-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            justify-content: flex-end;
+            align-items: center;
         }
-        
-        .result {
-            display: none;
-            background: #f8f9fa;
-            border-radius: 10px;
-            padding: 30px;
-            margin-top: 30px;
+
+        .gallery-head h3 {
+            font-family: 'Space Grotesk', sans-serif;
+            font-size: 1.06rem;
         }
-        
-        .result-image {
-            max-width: 100%;
-            height: auto;
-            border-radius: 10px;
-            margin-bottom: 20px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+
+        .gallery-count {
+            color: var(--muted);
+            font-size: 0.86rem;
         }
-        
+
+        .btn-danger {
+            background: #8e1a1a;
+            color: #fff;
+        }
+
+        .grid {
+            display: grid;
+            gap: 0.9rem;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        }
+
+        .card {
+            background: #fff;
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            overflow: hidden;
+            animation: fadeUp 400ms ease;
+        }
+
+        .card img {
+            width: 100%;
+            height: 180px;
+            object-fit: cover;
+            display: block;
+        }
+
+        .card-body {
+            padding: 0.7rem;
+            display: grid;
+            gap: 0.45rem;
+        }
+
+        .filename {
+            color: var(--muted);
+            font-size: 0.78rem;
+            word-break: break-word;
+        }
+
         .caption {
-            background: white;
-            padding: 20px;
-            border-radius: 8px;
-            border-left: 4px solid #4facfe;
-            font-size: 1.1em;
-            line-height: 1.6;
-            color: #333;
+            font-size: 0.9rem;
+            line-height: 1.35;
         }
-        
-        .error {
-            background: #ffe6e6;
-            color: #d8000c;
-            padding: 15px;
-            border-radius: 8px;
-            margin-top: 20px;
-            border-left: 4px solid #d8000c;
+
+        .empty {
+            border: 1px dashed var(--line);
+            border-radius: 12px;
+            padding: 1.2rem;
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.94rem;
         }
-        
-        .file-info {
-            background: #e8f4f8;
-            padding: 15px;
-            border-radius: 8px;
-            margin-top: 15px;
-            font-size: 0.9em;
-            color: #666;
+
+        @keyframes slideIn {
+            from {
+                transform: translateY(-8px);
+                opacity: 0;
+            }
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+
+        @keyframes fadeUp {
+            from {
+                transform: translateY(8px);
+                opacity: 0;
+            }
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+
+        @media (max-width: 900px) {
+            .content {
+                grid-template-columns: 1fr;
+            }
         }
     </style>
 </head>
 <body>
-    <div class="container">
-        <div class="header">
-            <h1>Image Caption Generator</h1>
-            <p>Upload an image and let AI describe what it sees</p>
-        </div>
-        
-        <div class="content">
-            <form id="uploadForm" enctype="multipart/form-data">
-                <div class="upload-area" id="uploadArea">
-                    <div class="upload-icon">+</div>
-                    <div class="upload-text">Click to select an image or drag and drop</div>
-                    <input type="file" id="fileInput" class="file-input" accept="image/*">
-                    <button type="button" class="btn" onclick="document.getElementById('fileInput').click()">
-                        Choose Image
-                    </button>
+    <main class="page">
+        <section class="hero">
+            <div>
+                <h1>Personal Gallery Caption Studio</h1>
+                <p>Create albums, upload multiple photos, and browse AI-generated captions from Hugging Face BLIP in one place.</p>
+            </div>
+            <button class="btn-secondary" id="refreshBtn" type="button">Refresh Gallery</button>
+        </section>
+
+        <section class="content">
+            <aside class="panel">
+                <h2>Upload Images</h2>
+                <form id="uploadForm" class="upload-form" enctype="multipart/form-data">
+                    <div class="field">
+                        <label for="albumInput">Album Name</label>
+                        <input id="albumInput" type="text" name="album" placeholder="e.g. summer_trip" required>
+                    </div>
+                    <div class="field">
+                        <label for="fileInput">Choose Multiple Images</label>
+                        <input id="fileInput" type="file" name="files" accept="image/*" multiple required>
+                    </div>
+                    <button class="btn-primary" id="uploadBtn" type="submit">Upload and Caption</button>
+                    <div id="status" class="status"></div>
+                </form>
+            </aside>
+
+            <section class="panel">
+                <h2>Albums</h2>
+                <div id="albums" class="albums"></div>
+
+                <div class="gallery-head">
+                    <h3 id="galleryTitle">No Album Selected</h3>
+                    <div class="gallery-actions">
+                        <p id="galleryCount" class="gallery-count"></p>
+                        <button class="btn-secondary" id="clearAlbumBtn" type="button">Clear Album</button>
+                        <button class="btn-danger" id="clearAllBtn" type="button">Clear All Albums</button>
+                    </div>
                 </div>
-                
-                <div id="fileInfo" class="file-info" style="display: none;"></div>
-                
-                <div class="loading" id="loading">
-                    <div class="spinner"></div>
-                    <p>Generating caption... This may take a few moments.</p>
-                </div>
-                
-                <div class="result" id="result">
-                    <img id="resultImage" class="result-image" alt="Uploaded image">
-                    <div class="caption" id="caption"></div>
-                </div>
-                
-                <div id="error" class="error" style="display: none;"></div>
-            </form>
-        </div>
-    </div>
+
+                <div id="gallery" class="grid"></div>
+            </section>
+        </section>
+    </main>
 
     <script>
-        const uploadArea = document.getElementById('uploadArea');
-        const fileInput = document.getElementById('fileInput');
-        const fileInfo = document.getElementById('fileInfo');
-        const loading = document.getElementById('loading');
-        const result = document.getElementById('result');
-        const error = document.getElementById('error');
-        
-        // Drag and drop functionality
-        uploadArea.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            uploadArea.classList.add('dragover');
-        });
-        
-        uploadArea.addEventListener('dragleave', () => {
-            uploadArea.classList.remove('dragover');
-        });
-        
-        uploadArea.addEventListener('drop', (e) => {
-            e.preventDefault();
-            uploadArea.classList.remove('dragover');
-            const files = e.dataTransfer.files;
-            if (files.length > 0) {
-                handleFileSelect(files[0]);
-            }
-        });
-        
-        fileInput.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) {
-                handleFileSelect(e.target.files[0]);
-            }
-        });
-        
-        function handleFileSelect(file) {
-            // Validate file type
-            if (!file.type.startsWith('image/')) {
-                showError('Please select an image file.');
-                return;
-            }
-            
-            // Validate file size (16MB max)
-            if (file.size > 16 * 1024 * 1024) {
-                showError('File size must be less than 16MB.');
-                return;
-            }
-            
-            // Show file info
-            fileInfo.innerHTML = `
-                <strong>Selected:</strong> ${file.name} 
-                <span style="color: #999;">(${(file.size / 1024 / 1024).toFixed(2)} MB)</span>
-            `;
-            fileInfo.style.display = 'block';
-            
-            // Upload file
-            uploadFile(file);
+        const albumsEl = document.getElementById('albums');
+        const galleryEl = document.getElementById('gallery');
+        const galleryTitleEl = document.getElementById('galleryTitle');
+        const galleryCountEl = document.getElementById('galleryCount');
+        const statusEl = document.getElementById('status');
+        const uploadForm = document.getElementById('uploadForm');
+        const uploadBtn = document.getElementById('uploadBtn');
+        const refreshBtn = document.getElementById('refreshBtn');
+        const clearAlbumBtn = document.getElementById('clearAlbumBtn');
+        const clearAllBtn = document.getElementById('clearAllBtn');
+        const albumInput = document.getElementById('albumInput');
+
+        let currentAlbum = '';
+
+        function setStatus(message, type = '') {
+            statusEl.textContent = message;
+            statusEl.className = `status ${type}`.trim();
         }
-        
-        function uploadFile(file) {
-            const formData = new FormData();
-            formData.append('file', file);
-            
-            // Show loading
-            loading.style.display = 'block';
-            result.style.display = 'none';
-            error.style.display = 'none';
-            
-            fetch('/upload', {
-                method: 'POST',
-                body: formData
-            })
-            .then(response => response.json())
-            .then(data => {
-                loading.style.display = 'none';
-                
-                if (data.success) {
-                    document.getElementById('resultImage').src = data.image;
-                    document.getElementById('caption').textContent = data.caption;
-                    result.style.display = 'block';
-                } else {
-                    showError(data.error || 'An error occurred while processing the image.');
-                }
-            })
-            .catch(err => {
-                loading.style.display = 'none';
-                showError('Network error. Please try again.');
-                console.error('Error:', err);
+
+        function escapeHtml(text) {
+            return text
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#039;');
+        }
+
+        async function fetchAlbums() {
+            const response = await fetch('/api/albums');
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.error || 'Failed to load albums');
+            }
+            return data.albums || [];
+        }
+
+        async function fetchAlbumImages(albumName) {
+            const response = await fetch(`/api/albums/${encodeURIComponent(albumName)}`);
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.error || 'Failed to load images');
+            }
+            return data.images || [];
+        }
+
+        async function deleteAlbum(albumName) {
+            const response = await fetch(`/api/albums/${encodeURIComponent(albumName)}`, {
+                method: 'DELETE',
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.error || 'Failed to clear album');
+            }
+            return data;
+        }
+
+        async function deleteAllAlbums() {
+            const response = await fetch('/api/albums', {
+                method: 'DELETE',
+            });
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.error || 'Failed to clear albums');
+            }
+            return data;
+        }
+
+        function renderAlbums(albums) {
+            albumsEl.innerHTML = '';
+            if (!albums.length) {
+                albumsEl.innerHTML = '<p class="empty">No albums yet. Upload images to create one.</p>';
+                return;
+            }
+
+            albums.forEach((album) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `album-chip${album.name === currentAlbum ? ' active' : ''}`;
+                btn.textContent = `${album.name} (${album.image_count})`;
+                btn.addEventListener('click', () => {
+                    currentAlbum = album.name;
+                    albumInput.value = album.name;
+                    loadGallery(album.name);
+                    renderAlbums(albums);
+                });
+                albumsEl.appendChild(btn);
             });
         }
-        
-        function showError(message) {
-            error.textContent = message;
-            error.style.display = 'block';
-            result.style.display = 'none';
+
+        function renderGallery(images, albumName) {
+            galleryTitleEl.textContent = albumName ? `Album: ${albumName}` : 'No Album Selected';
+            galleryCountEl.textContent = `${images.length} image${images.length === 1 ? '' : 's'}`;
+            clearAlbumBtn.disabled = !albumName;
+
+            if (!images.length) {
+                galleryEl.innerHTML = '<div class="empty">This album has no images yet.</div>';
+                return;
+            }
+
+            galleryEl.innerHTML = images.map((image) => {
+                const caption = escapeHtml(image.caption || 'Caption unavailable');
+                const filename = escapeHtml(image.filename || 'unknown file');
+                return `
+                    <article class="card">
+                        <img src="${image.url}" alt="${caption}">
+                        <div class="card-body">
+                            <p class="filename">${filename}</p>
+                            <p class="caption">${caption}</p>
+                        </div>
+                    </article>
+                `;
+            }).join('');
         }
+
+        async function loadGallery(albumName) {
+            if (!albumName) {
+                renderGallery([], '');
+                return;
+            }
+
+            try {
+                const images = await fetchAlbumImages(albumName);
+                renderGallery(images, albumName);
+            } catch (error) {
+                setStatus(error.message, 'error');
+            }
+        }
+
+        async function refreshAll() {
+            try {
+                const albums = await fetchAlbums();
+
+                if (!currentAlbum && albums.length) {
+                    currentAlbum = albums[0].name;
+                    albumInput.value = currentAlbum;
+                }
+
+                const hasCurrent = albums.some((a) => a.name === currentAlbum);
+                if (!hasCurrent && albums.length) {
+                    currentAlbum = albums[0].name;
+                    albumInput.value = currentAlbum;
+                }
+
+                renderAlbums(albums);
+                await loadGallery(currentAlbum);
+            } catch (error) {
+                setStatus(error.message, 'error');
+            }
+        }
+
+        uploadForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+
+            const files = document.getElementById('fileInput').files;
+            if (!files.length) {
+                setStatus('Please select at least one image.', 'error');
+                return;
+            }
+
+            const album = albumInput.value.trim();
+            if (!album) {
+                setStatus('Please provide an album name.', 'error');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('album', album);
+            Array.from(files).forEach((file) => formData.append('files', file));
+
+            uploadBtn.disabled = true;
+            uploadBtn.style.opacity = '0.7';
+            setStatus('Uploading images and generating captions...', '');
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData,
+                });
+                const data = await response.json();
+
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || 'Upload failed');
+                }
+
+                const skippedCount = (data.skipped || []).length;
+                setStatus(
+                    `Uploaded ${data.uploaded.length} image(s) to "${data.album}"${skippedCount ? `, skipped ${skippedCount}` : ''}.`,
+                    'ok'
+                );
+
+                currentAlbum = data.album;
+                albumInput.value = data.album;
+                document.getElementById('fileInput').value = '';
+                await refreshAll();
+            } catch (error) {
+                setStatus(error.message, 'error');
+            } finally {
+                uploadBtn.disabled = false;
+                uploadBtn.style.opacity = '1';
+            }
+        });
+
+        clearAlbumBtn.addEventListener('click', async () => {
+            if (!currentAlbum) {
+                setStatus('Select an album first.', 'error');
+                return;
+            }
+
+            if (!window.confirm(`Clear album "${currentAlbum}"? This deletes all images in it.`)) {
+                return;
+            }
+
+            try {
+                await deleteAlbum(currentAlbum);
+                setStatus(`Cleared album "${currentAlbum}".`, 'ok');
+                currentAlbum = '';
+                await refreshAll();
+            } catch (error) {
+                setStatus(error.message, 'error');
+            }
+        });
+
+        clearAllBtn.addEventListener('click', async () => {
+            if (!window.confirm('Clear all albums? This deletes every uploaded image.')) {
+                return;
+            }
+
+            try {
+                await deleteAllAlbums();
+                currentAlbum = '';
+                albumInput.value = '';
+                setStatus('Cleared all albums.', 'ok');
+                await refreshAll();
+            } catch (error) {
+                setStatus(error.message, 'error');
+            }
+        });
+
+        refreshBtn.addEventListener('click', refreshAll);
+        refreshAll();
     </script>
 </body>
 </html>

@@ -1,114 +1,167 @@
-# Image Captioning with BLIP
+# Web-Based Personal Gallery with BLIP Captioning
 
-A Flask web app that generates captions for uploaded images using the Hugging Face BLIP model (`Salesforce/blip-image-captioning-large`).
+This project is a Flask-based personal gallery where users can:
+
+- create albums
+- upload multiple images into an album
+- browse saved images later
+- generate captions for each image
+- clear one album or wipe the whole gallery
+
+The current app is configured to use **local BLIP captioning by default** with `Salesforce/blip-image-captioning-base` through `transformers`. Hugging Face API mode is still supported, but it is optional and disabled by default.
 
 ## Features
 
-- Upload image files from the browser
-- AI-generated caption output using BLIP
-- Drag-and-drop upload UI
+- Album-based gallery UI
+- Multi-image upload per album
+- Persistent local storage in `uploads/albums/`
+- Captions generated locally with BLIP by default
+- Optional Hugging Face inference mode
+- Clear current album button
+- Clear all albums button
 - Health check endpoint
-- Automatic CPU/GPU device selection (CUDA if available)
+- Configurable port via `.env`
 
 ## Project Structure
 
 ```text
 image_captioning/
 ├── app.py
+├── requirements.txt
+├── prediction_samples.md
 ├── templates/
 │   └── index.html
 ├── uploads/
+│   ├── albums/
+│   └── albums.json
+├── .env
 └── README.md
 ```
 
-## Requirements
+## Tech Stack
 
-- Python 3.9+
-- `pip`
-- Internet connection on first run (to download model weights)
+- Python
+- Flask
+- Transformers
+- PyTorch
+- Pillow
+- HTML/CSS/JavaScript
 
-Python packages used by this app:
+## Environment Configuration
 
-- `flask`
-- `torch`
-- `transformers`
-- `pillow`
+The app reads simple key/value entries from `.env`.
+
+Current example:
+
+```dotenv
+HF_MODEL_ID=Salesforce/blip-image-captioning-base
+CAPTION_BACKEND=local
+PORT=8001
+```
+
+### Supported settings
+
+- `CAPTION_BACKEND=local`
+  - Default and recommended for your current setup
+  - Uses local BLIP model with no token required
+- `CAPTION_BACKEND=hf`
+  - Uses Hugging Face inference API
+  - Requires `HF_TOKEN`
+- `HF_MODEL_ID`
+  - Model identifier for Hugging Face API mode
+- `PORT`
+  - Flask server port
 
 ## Setup
 
-1. Clone the repository:
-
-```bash
-git clone https://github.com/yxzuz/image-captioning-blip.git
-cd image-captioning-blip
-```
-
-2. (Recommended) Create and activate a virtual environment:
+1. Create and activate a virtual environment:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-3. Install dependencies:
+2. Install dependencies:
 
 ```bash
-pip install flask torch transformers pillow
+pip install -r requirements.txt
 ```
 
-## Run the App
+## Run
 
-Start the Flask app:
+Start the app:
 
 ```bash
 python app.py
 ```
 
-Then open:
+With the current `.env`, the app runs on:
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:8001
 ```
 
-## How It Works
+## Captioning Modes
 
-- `/` serves the upload page.
-- `/upload` accepts an image file, runs caption generation, and returns JSON with:
-  - `caption`
-  - `image` (base64 data URL)
-  - `success`
-- `/health` returns service and model status.
+### Local mode
 
-## Supported Image Types
+Used by default.
 
-- `png`
-- `jpg`
-- `jpeg`
-- `gif`
-- `bmp`
-- `webp`
+- No Hugging Face token required
+- First run may take longer because model files download locally
+- After download, the model is reused from cache
 
-Max file size: `16 MB`
+### Hugging Face API mode
 
-## Example API Call
+If you want to switch back later:
+
+```dotenv
+CAPTION_BACKEND=hf
+HF_MODEL_ID=Salesforce/blip-image-captioning-base
+HF_TOKEN=your_token_here
+```
+
+## API Endpoints
+
+- `GET /`
+  - Main gallery page
+- `POST /upload`
+  - Upload one or more images into an album
+- `GET /api/albums`
+  - List albums and image counts
+- `GET /api/albums/<album_name>`
+  - Get images and captions for one album
+- `DELETE /api/albums/<album_name>`
+  - Delete one album and its images
+- `DELETE /api/albums`
+  - Delete all albums and all images
+- `GET /uploads/<path>`
+  - Serve uploaded image files
+- `GET /health`
+  - Show runtime configuration and caption backend status
+
+## Example Upload Request
 
 ```bash
-curl -X POST http://127.0.0.1:8000/upload \
-  -F "file=@/path/to/your/image.jpg"
+curl -X POST http://127.0.0.1:8001/upload \
+  -F "album=travel" \
+  -F "files=@/path/to/image1.jpg" \
+  -F "files=@/path/to/image2.jpg"
 ```
 
 ## Notes
 
-- The first run may be slow because model files are downloaded.
-- Large BLIP models require significant RAM/VRAM.
-- Uploaded files are stored temporarily in `uploads/` and removed after processing.
+- Supported file types: `png`, `jpg`, `jpeg`, `gif`, `bmp`, `webp`
+- Max upload size: `16 MB`
+- Uploaded images are stored locally until deleted
+- Album metadata is stored in `uploads/albums.json`
 
-## Troubleshooting
+## Prediction Samples
 
-- If model download fails, check internet connectivity and try again.
-- If you see out-of-memory errors, run on CPU or use a smaller model variant.
-- If `torch` installation fails, install it using the command from the official PyTorch site for your OS/hardware.
+Sample captions for submission are stored in `prediction_samples.md`.
 
-## License
+## Submission Checklist
 
-No license file is currently included in this repository.
+- Include source code
+- Include `prediction_samples.md`
+- Include screenshots or a short demo if needed by your assignment
